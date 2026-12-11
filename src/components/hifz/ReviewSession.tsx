@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, Play, Sparkles, Square, ThumbsDown, ThumbsUp, Volume2, Zap } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
@@ -12,13 +13,19 @@ import { useSettings } from "@/hooks/use-hifz-settings";
 import { useVerseAudio } from "@/hooks/use-verse-audio";
 import { previewIntervals } from "@/lib/srs";
 import { audioUrl, type ReviewVerse } from "@/lib/quran-client";
+import { fetchReviewQueue, postReview, type Rating } from "@/lib/api";
 import type { View } from "@/app/page";
 
 type Rated = { again: number; hard: number; good: number; easy: number };
 
+const KEY_RATINGS: Record<string, Rating> = {
+  "1": "again",
+  "2": "hard",
+  "3": "good",
+  "4": "easy",
+};
+
 export default function ReviewSession({ go }: { go: (v: View) => void }) {
-  const [queue, setQueue] = useState<ReviewVerse[] | null>(null);
-  const [total, setTotal] = useState(0);
   const [idx, setIdx] = useState(0);
   const [revealed, setRevealed] = useState<Set<number>>(new Set());
   const [showAll, setShowAll] = useState(false);
@@ -28,54 +35,84 @@ export default function ReviewSession({ go }: { go: (v: View) => void }) {
   const { settings } = useSettings();
   const audio = useVerseAudio();
   const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const pendingRef = useRef(false); // one in-flight rating at a time
 
-  const load = useCallback(() => {
-    fetch("/api/review?limit=20")
-      .then((r) => r.json())
-      .then((d) => {
-        setQueue(d.verses ?? []);
-        setTotal(d.total ?? 0);
-      })
-      .catch(() => {});
-  }, []);
+  const { data } = useQuery({
+    queryKey: ["review", 20],
+    queryFn: () => fetchReviewQueue(20),
+    staleTime: 0,
+  });
+  const queue: ReviewVerse[] = data?.verses ?? [];
+  const total = data?.total ?? 0;
 
   useEffect(() => {
-    load();
     return () => audio.stop();
-  }, [load]);
+  }, [audio]);
 
-  const current = queue?.[idx];
+  const current = queue[idx];
   const words = useMemo(() => (current ? current.t.split(/\s+/).filter(Boolean) : []), [current]);
   const hiddenCount = showAll ? 0 : words.length - revealed.size;
+
+  // preload the next card's recitation while the user works the current one
+  useEffect(() => {
+    const next = queue[idx + 1];
+    if (next) audio.preload(audioUrl(settings.reciter, next.surah, next.n));
+  }, [idx, queue, settings.reciter, audio]);
 
   const revealAll = () => {
     setShowAll(true);
     setShowTrans(true);
   };
 
-  const rate = async (r: "again" | "hard" | "good" | "easy") => {
-    if (!current) return;
-    const res = await fetch("/api/review", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ surah: current.surah, verse: current.n, rating: r }),
-    });
-    if (!res.ok) {
-      toast({ title: "Something went wrong", variant: "destructive" });
-      return;
-    }
-    setRated((s) => ({ ...s, [r]: s[r] + 1 }));
-    if (idx + 1 < (queue?.length ?? 0)) {
-      setIdx((i) => i + 1);
-      setRevealed(new Set());
-      setShowAll(false);
-      setShowTrans(false);
-    } else {
-      setDone(true);
-    }
-  };
+  const rate = useCallback(
+    async (r: Rating) => {
+      if (!current || pendingRef.current) return;
+      pendingRef.current = true;
+      // optimistic: advance immediately; reconcile the POST in the background
+      const prevIdx = idx;
+      setRated((s) => ({ ...s, [r]: s[r] + 1 }));
+      if (idx + 1 < queue.length) {
+        setIdx(idx + 1);
+        setRevealed(new Set());
+        setShowAll(false);
+        setShowTrans(false);
+      } else {
+        setDone(true);
+      }
+      try {
+        await postReview(current.surah, current.n, r);
+        void queryClient.invalidateQueries({ queryKey: ["stats"] });
+        void queryClient.invalidateQueries({ queryKey: ["review"] });
+      } catch {
+        // roll back the optimistic advance and re-queue the card
+        setIdx(prevIdx);
+        setDone(false);
+        setRated((s) => ({ ...s, [r]: s[r] - 1 }));
+        toast({ title: "Rating not saved — check your connection", variant: "destructive" });
+      } finally {
+        pendingRef.current = false;
+      }
+    },
+    [current, idx, queue.length, queryClient, toast]
+  );
 
-  if (queue === null) {
+  // keyboard: Enter reveals, 1-4 rate (again/hard/good/easy)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (done || !current) return;
+      if (e.key === "Enter" && hiddenCount > 0) {
+        revealAll();
+        return;
+      }
+      const rating = KEY_RATINGS[e.key];
+      if (rating && hiddenCount === 0) rate(rating);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [done, current, hiddenCount, rate]);
+
+  if (!data) {
     return (
       <div className="mx-auto max-w-2xl px-4 py-6 space-y-4">
         <Skeleton className="h-12 w-48" />
@@ -132,7 +169,7 @@ export default function ReviewSession({ go }: { go: (v: View) => void }) {
           <Button
             variant="outline"
             onClick={() => {
-              load();
+              void queryClient.invalidateQueries({ queryKey: ["review"] });
               setIdx(0);
               setDone(false);
               setRated({ again: 0, hard: 0, good: 0, easy: 0 });
@@ -236,25 +273,25 @@ export default function ReviewSession({ go }: { go: (v: View) => void }) {
               )}
             </div>
 
-            {/* rating buttons */}
+            {/* rating buttons — keyboard: 1 again · 2 hard · 3 good · 4 easy */}
             <div className={cn("grid grid-cols-2 sm:grid-cols-4 gap-2 transition-opacity", hiddenCount > 0 && "opacity-40 pointer-events-none")}>
               <Button variant="destructive" className="flex-col h-auto py-2 gap-0.5" onClick={() => rate("again")}>
                 <ThumbsDown className="size-4" aria-hidden />
                 <span className="font-semibold text-xs">Forgot</span>
-                <span className="text-[10px] opacity-80">today</span>
+                <span className="text-[10px] opacity-80">today · 1</span>
               </Button>
               <Button variant="secondary" className="flex-col h-auto py-2 gap-0.5" onClick={() => rate("hard")}>
                 <span className="font-semibold text-xs">Hard</span>
-                <span className="text-[10px] text-muted-foreground">{preview.hard}d</span>
+                <span className="text-[10px] text-muted-foreground">{preview.hard}d · 2</span>
               </Button>
               <Button variant="secondary" className="flex-col h-auto py-2 gap-0.5" onClick={() => rate("good")}>
                 <span className="font-semibold text-xs">Good</span>
-                <span className="text-[10px] text-muted-foreground">{preview.good}d</span>
+                <span className="text-[10px] text-muted-foreground">{preview.good}d · 3</span>
               </Button>
               <Button className="flex-col h-auto py-2 gap-0.5" onClick={() => rate("easy")}>
                 <ThumbsUp className="size-4" aria-hidden />
                 <span className="font-semibold text-xs">Easy</span>
-                <span className="text-[10px] opacity-80">{preview.easy}d</span>
+                <span className="text-[10px] opacity-80">{preview.easy}d · 4</span>
               </Button>
             </div>
           </CardContent>

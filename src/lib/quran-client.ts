@@ -36,6 +36,7 @@ export interface SurahDetail {
 }
 
 export interface ReviewVerse extends VerseData {
+  surah: number;
   intervalDays: number;
   repetitions: number;
   lapses: number;

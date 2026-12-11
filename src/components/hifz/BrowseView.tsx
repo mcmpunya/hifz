@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { CheckCircle2, CircleDashed, Search } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
@@ -9,6 +10,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import type { View } from "@/app/page";
 import type { SurahWithProgress } from "@/lib/quran-client";
+import { fetchSurahs } from "@/lib/api";
 
 type Filter = "all" | "meccan" | "medinan" | "started" | "done";
 
@@ -20,26 +22,38 @@ const FILTERS: { key: Filter; label: string }[] = [
   { key: "done", label: "Memorized" },
 ];
 
+// normalize Arabic search input: unify alef variants, strip diacritics and
+// tatweel, so a user typing a rough Arabic name still finds the surah
+function normalizeArabic(s: string): string {
+  return s
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, "") // harakat, superscript alef, tatweel
+    .replace(/[\u0622\u0623\u0625\u0627]/g, "\u0627"); // alef variants -> bare alef
+}
+
 export default function BrowseView({ go }: { go: (v: View) => void }) {
-  const [surahs, setSurahs] = useState<SurahWithProgress[] | null>(null);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
 
-  useEffect(() => {
-    fetch("/api/surahs")
-      .then((r) => r.json())
-      .then((d) => setSurahs(d.surahs))
-      .catch(() => {});
-  }, []);
+  const { data } = useQuery({
+    queryKey: ["surahs"],
+    queryFn: fetchSurahs,
+    staleTime: 60_000,
+  });
+  const surahs = data?.surahs ?? null;
 
   const list = useMemo(() => {
     if (!surahs) return [];
-    const needle = q.trim().toLowerCase();
+    const needle = normalizeArabic(q.trim().toLowerCase());
+    if (!needle) return surahs;
     return surahs.filter((s) => {
-      if (needle) {
-        const hay = `${s.n} ${s.tname} ${s.ename} ${s.name}`.toLowerCase();
-        if (!hay.includes(needle)) return false;
-      }
+      const latinHay = `${s.n} ${s.tname} ${s.ename}`.toLowerCase();
+      const arabicHay = normalizeArabic(`${s.name} ${s.tname}`);
+      return latinHay.includes(needle) || arabicHay.includes(needle);
+    });
+  }, [surahs, q]);
+
+  const filtered = useMemo(() => {
+    return list.filter((s) => {
       switch (filter) {
         case "meccan":
           return s.type === "Meccan";
@@ -53,7 +67,7 @@ export default function BrowseView({ go }: { go: (v: View) => void }) {
           return true;
       }
     });
-  }, [surahs, q, filter]);
+  }, [list, filter]);
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 space-y-4">
@@ -95,7 +109,7 @@ export default function BrowseView({ go }: { go: (v: View) => void }) {
         </div>
       ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {list.map((s) => {
+          {filtered.map((s) => {
             const pct = Math.round((s.memorized / s.ayas) * 100);
             const done = s.memorized >= s.ayas;
             return (
@@ -132,7 +146,7 @@ export default function BrowseView({ go }: { go: (v: View) => void }) {
               </button>
             );
           })}
-          {list.length === 0 && (
+          {filtered.length === 0 && (
             <p className="col-span-full text-center text-muted-foreground py-10">
               No surahs match your search.
             </p>
@@ -142,7 +156,7 @@ export default function BrowseView({ go }: { go: (v: View) => void }) {
 
       {surahs && (
         <p className="text-xs text-muted-foreground text-center">
-          Showing {list.length} of {surahs.length} surahs
+          Showing {filtered.length} of {surahs.length} surahs
           {filter !== "all" && <Badge variant="secondary" className="ml-2">{filter}</Badge>}
         </p>
       )}

@@ -7,9 +7,49 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+// OAuth users (Auth.js / next-auth v5 with the Prisma adapter).
+// A "local" demo user is created lazily on local sign-in, so the app works
+// without any OAuth provider credentials.
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  accounts      Account[]
+  sessions      Session[]
+  verseProgress VerseProgress[]
+  activityLogs  ActivityLog[]
+}
+
+model Account {
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
 // Per-verse memorization state with a lightweight spaced-repetition schedule
 model VerseProgress {
   id             String    @id @default(cuid())
+  userId         String? // null only for pre-auth legacy rows, claimed on first sign-in
   surah          Int // 1..114
   verse          Int // 1..
   status         String    @default("learning") // learning | memorized
@@ -23,16 +63,22 @@ model VerseProgress {
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
-  @@unique([surah, verse])
-  @@index([status])
-  @@index([nextReviewAt])
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, surah, verse])
+  @@index([userId, status, nextReviewAt]) // dominant filter: user + status + due date
 }
 
 // Daily activity for streak + charts
 model ActivityLog {
-  id        String @id @default(cuid())
-  date      String @unique // yyyy-mm-dd
+  id        String  @id @default(cuid())
+  userId    String? // null only for pre-auth legacy rows, claimed on first sign-in
+  date      String // yyyy-mm-dd
   memorized Int    @default(0)
   reviewed  Int    @default(0)
   minutes   Int    @default(0)
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
 }

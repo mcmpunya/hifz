@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
+import { currentUserId } from "@/lib/session";
 import { getSurah } from "@/lib/quran";
 import type { VerseProgressInfo } from "@/lib/quran-client";
 
@@ -10,6 +11,11 @@ export async function GET(
   _req: Request,
   ctx: { params: Promise<{ num: string }> }
 ) {
+  const userId = await currentUserId();
+  if (!userId) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
   const { num } = await ctx.params;
   const n = parseInt(num, 10);
   if (!Number.isInteger(n) || n < 1 || n > 114) {
@@ -22,7 +28,7 @@ export async function GET(
   }
 
   const rows = await db.verseProgress.findMany({
-    where: { surah: n },
+    where: { userId, surah: n },
     select: { verse: true, status: true, intervalDays: true, nextReviewAt: true, lapses: true },
   });
   const map = new Map(rows.map((r) => [r.verse, r]));

@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Flame, RefreshCw, Sparkles, Trash2 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,28 +19,24 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import type { StatsPayload } from "@/lib/quran-client";
+import { fetchStats, tzOffsetMinutes } from "@/lib/api";
 
 export default function ProgressView() {
-  const [stats, setStats] = useState<StatsPayload | null>(null);
   const [showAll, setShowAll] = useState(false);
   const { toast } = useToast();
+  const queryClient = useQueryClient();
 
-  const load = () => {
-    fetch("/api/stats")
-      .then((r) => r.json())
-      .then(setStats)
-      .catch(() => {});
-  };
-
-  useEffect(load, []);
+  const { data: stats } = useQuery({
+    queryKey: ["stats", tzOffsetMinutes()],
+    queryFn: fetchStats,
+    staleTime: 30_000,
+  });
 
   const resetAll = async () => {
-    // reset every tracked verse (deleteMany via looped posts is wasteful; use dedicated call)
     const res = await fetch("/api/progress/reset-all", { method: "POST" });
     if (res.ok) {
       toast({ title: "All progress reset", description: "Fresh start — may your journey be blessed." });
-      load();
+      queryClient.invalidateQueries();
     }
   };
 

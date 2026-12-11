@@ -150,17 +150,26 @@
   border-radius: 0.375rem;
   padding: 0 2px;
   margin: 1px 0;
-  transition: color 0.25s ease, opacity 0.25s ease, background-color 0.25s ease;
+  transition: filter 0.25s ease, background-color 0.25s ease;
 }
+/* Hidden words are blurred, not blanked: the word keeps its exact position
+   and width, so the eye anchors to where each character belongs in the line. */
 .ayah-word.is-hidden {
-  color: transparent;
-  background-color: color-mix(in oklch, currentColor 14%, transparent);
-  box-shadow: 0 1px 0 0 color-mix(in oklch, currentColor 22%, transparent);
+  filter: blur(6px);
   cursor: pointer;
   user-select: none;
+  -webkit-user-select: none;
 }
 .ayah-word.is-hidden:hover {
-  background-color: color-mix(in oklch, currentColor 22%, transparent);
+  background-color: color-mix(in oklch, currentColor 12%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ayah-word.is-hidden {
+    filter: blur(6px);
+  }
+  .ayah-word {
+    transition: none;
+  }
 }
 
 /* Ornamental medallion for surah / ayah numbers */

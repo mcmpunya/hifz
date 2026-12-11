@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { ArrowRight, BookOpen, Flame, GraduationCap, RefreshCw, Sparkles, Zap } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Progress } from "@/components/ui/progress";
 import type { View } from "@/app/page";
-import type { StatsPayload } from "@/lib/quran-client";
+import { fetchStats, tzOffsetMinutes } from "@/lib/api";
 
 const QUICK_SURAHS = [
   { n: 1, label: "Al-Fatiha" },
@@ -57,14 +58,13 @@ function ProgressRing({ value, size = 132 }: { value: number; size?: number }) {
 }
 
 export default function Dashboard({ go }: { go: (v: View) => void }) {
-  const [stats, setStats] = useState<StatsPayload | null>(null);
-
-  useEffect(() => {
-    fetch("/api/stats")
-      .then((r) => r.json())
-      .then(setStats)
-      .catch(() => {});
-  }, []);
+  // shares the cached stats query with the header due badge: one fetch, no
+  // refetch on every tab switch
+  const { data: stats } = useQuery({
+    queryKey: ["stats", tzOffsetMinutes()],
+    queryFn: fetchStats,
+    staleTime: 30_000,
+  });
 
   const pct = stats ? stats.memorized / stats.totalVerses : 0;
   const lastSurah = useMemo(() => {

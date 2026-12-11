@@ -101,11 +101,23 @@ export function previewIntervals(intervalDays: number): { hard: number; good: nu
   return { hard, good, easy };
 }
 
-// local yyyy-mm-dd key (used by ActivityLog)
+// local yyyy-mm-dd key (used by ActivityLog); server-local clock, kept for
+// backwards compatibility with existing ActivityLog rows
 export function dateKey(d = new Date()): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+// timezone-aware day key: utcMs shifted by tzOffsetMinutes (e.g. from the
+// client's -new Date().getTimezoneOffset()). Uses the UTC clock so it is
+// immune to the server's own timezone and DST rules.
+export function localDateKey(utcMs = Date.now(), tzOffsetMinutes = 0): string {
+  const d = new Date(utcMs + tzOffsetMinutes * 60 * 1000);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
 }
 

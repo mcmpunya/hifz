@@ -28,13 +28,14 @@ interface QuranBundle {
 
 const DATA_PATH = path.join(process.cwd(), "data", "quran.json");
 
-let cached: QuranBundle | null = null;
+const globalForQuran = globalThis as unknown as { quranBundle: QuranBundle | undefined };
 
 export function getQuran(): QuranBundle {
-  if (!cached) {
-    cached = JSON.parse(fs.readFileSync(DATA_PATH, "utf8")) as QuranBundle;
+  // cache on globalThis so every route in the dev module graph shares one parse
+  if (!globalForQuran.quranBundle) {
+    globalForQuran.quranBundle = JSON.parse(fs.readFileSync(DATA_PATH, "utf8")) as QuranBundle;
   }
-  return cached;
+  return globalForQuran.quranBundle;
 }
 
 export function getSurahList(): SurahMeta[] {
@@ -48,16 +49,9 @@ export function getSurah(num: number): { surah: SurahMeta; verses: VerseData[] }
   return { surah, verses: q.verses[String(num)] ?? [] };
 }
 
-export function getVerses(refs: { surah: number; verse: number }[]): VerseData[] {
-  const q = getQuran();
-  const out: VerseData[] = [];
-  for (const r of refs) {
-    const arr = q.verses[String(r.surah)];
-    if (!arr) continue;
-    const v = arr.find((x) => x.n === r.verse);
-    if (v) out.push(v);
-  }
-  return out;
+// look up a single verse by surah/verse key (never by array position)
+export function getVerse(surah: number, verse: number): VerseData | undefined {
+  return getQuran().verses[String(surah)]?.find((x) => x.n === verse);
 }
 
 // Bismillah shown as decorative header for all surahs except 1 and 9

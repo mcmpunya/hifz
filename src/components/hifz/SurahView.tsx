@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowLeft,
   Brain,
@@ -41,7 +41,9 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useSettings } from "@/hooks/use-hifz-settings";
 import { useVerseAudio } from "@/hooks/use-verse-audio";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BISMILLAH, audioUrl, type SurahDetail, type VerseProgressInfo } from "@/lib/quran-client";
+import { fetchSurah, postProgress } from "@/lib/api";
 import type { View } from "@/app/page";
 
 function StatusDot({ p }: { p: VerseProgressInfo }) {
@@ -53,27 +55,26 @@ function StatusDot({ p }: { p: VerseProgressInfo }) {
 }
 
 export default function SurahView({ surah: surahNum, go }: { surah: number; go: (v: View) => void }) {
-  const [data, setData] = useState<SurahDetail | null>(null);
   const [rangeOpen, setRangeOpen] = useState(false);
-  const [from, setFrom] = useState("1");
-  const [to, setTo] = useState("1");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const { settings } = useSettings();
   const audio = useVerseAudio();
   const { toast } = useToast();
   const listRef = useRef<HTMLDivElement>(null);
+  const queryClient = useQueryClient();
 
-  useEffect(() => {
-    fetch(`/api/surah/${surahNum}`)
-      .then((r) => r.json())
-      .then((d: SurahDetail) => {
-        setData(d);
-        if (d.verses?.length) {
-          setFrom("1");
-          setTo(String(Math.min(d.verses.length, 5)));
-        }
-      })
-      .catch(() => {});
-  }, [surahNum]);
+  const { data } = useQuery({
+    queryKey: ["surah", surahNum],
+    queryFn: () => fetchSurah(surahNum),
+    staleTime: 60_000,
+  });
+
+  // default range for a freshly loaded surah, derived without effects:
+  // empty strings mean "not initialized for this data yet"
+  const verseCount = data?.verses?.length ?? 0;
+  const effFrom = from || "1";
+  const effTo = to || (verseCount ? String(Math.min(verseCount, 5)) : "1");
 
   const surah = data?.surah;
   const verses = data?.verses ?? [];
@@ -81,13 +82,9 @@ export default function SurahView({ surah: surahNum, go }: { surah: number; go: 
   const pct = verses.length ? Math.round((memorized / verses.length) * 100) : 0;
 
   const mark = async (verse: number, action: "markLearning" | "markMemorized" | "reset") => {
-    const res = await fetch("/api/progress", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ surah: surahNum, verse, action }),
-    });
-    if (res.ok) {
-      setData((d) =>
+    try {
+      await postProgress(surahNum, verse, action);
+      queryClient.setQueryData<SurahDetail>(["surah", surahNum], (d) =>
         d
           ? {
               ...d,
@@ -105,11 +102,15 @@ export default function SurahView({ surah: surahNum, go }: { surah: number; go: 
             }
           : d
       );
+      void queryClient.invalidateQueries({ queryKey: ["stats"] });
+      void queryClient.invalidateQueries({ queryKey: ["surahs"] });
       if (action === "markMemorized")
         toast({ title: `Verse ${surahNum}:${verse} marked memorized`, description: "Scheduled for review tomorrow." });
       else if (action === "markLearning")
         toast({ title: `Verse ${surahNum}:${verse} marked as learning` });
       else toast({ title: `Progress reset for ${surahNum}:${verse}` });
+    } catch {
+      toast({ title: "Could not save progress — check your connection", variant: "destructive" });
     }
   };
 
@@ -122,8 +123,8 @@ export default function SurahView({ surah: surahNum, go }: { surah: number; go: 
   };
 
   const startMemorize = () => {
-    const f = Math.min(parseInt(from, 10), parseInt(to, 10));
-    const t = Math.max(parseInt(from, 10), parseInt(to, 10));
+    const f = Math.min(parseInt(effFrom, 10), parseInt(effTo, 10));
+    const t = Math.max(parseInt(effFrom, 10), parseInt(effTo, 10));
     window.localStorage.setItem("hifz:lastSurah", String(surahNum));
     go({ name: "memorize", surah: surahNum, from: f, to: t });
   };
@@ -259,7 +260,7 @@ export default function SurahView({ surah: surahNum, go }: { surah: number; go: 
           <div className="grid grid-cols-2 gap-3 py-2">
             <div className="space-y-1.5">
               <Label htmlFor="from-v">From verse</Label>
-              <Select value={from} onValueChange={setFrom}>
+              <Select value={effFrom} onValueChange={setFrom}>
                 <SelectTrigger id="from-v">
                   <SelectValue />
                 </SelectTrigger>
@@ -274,7 +275,7 @@ export default function SurahView({ surah: surahNum, go }: { surah: number; go: 
             </div>
             <div className="space-y-1.5">
               <Label htmlFor="to-v">To verse</Label>
-              <Select value={to} onValueChange={setTo}>
+              <Select value={effTo} onValueChange={setTo}>
                 <SelectTrigger id="to-v">
                   <SelectValue />
                 </SelectTrigger>

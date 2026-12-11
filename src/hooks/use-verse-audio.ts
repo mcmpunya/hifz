@@ -9,9 +9,11 @@ interface PlayOptions {
   onVerseEnd?: () => void; // called after all repeats finish
 }
 
-// Verse audio player with repeat + pause-between-repeats support
+// Verse audio player with repeat + pause-between-repeats support, plus
+// preloading of the next verse so consecutive playback has no gap
 export function useVerseAudio() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const preloadRef = useRef<HTMLAudioElement | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [playing, setPlaying] = useState(false);
   const [remaining, setRemaining] = useState(0); // repeats remaining (incl. current)
@@ -55,6 +57,19 @@ export function useVerseAudio() {
       .catch(() => {
         setPlaying(false);
       });
+  }, []);
+
+  // warm the browser cache for the verse that will play next, so switching
+  // verses does not cost a full network round-trip before sound starts
+  const preload = useCallback((nextUrl: string) => {
+    if (!preloadRef.current) {
+      preloadRef.current = new Audio();
+      preloadRef.current.preload = "auto";
+    }
+    if (preloadRef.current.src !== nextUrl) {
+      preloadRef.current.src = nextUrl;
+      preloadRef.current.load();
+    }
   }, []);
 
   const play = useCallback(
@@ -113,5 +128,5 @@ export function useVerseAudio() {
     };
   }, [playNext]);
 
-  return { play, stop, pauseToggle, playing, paused, remaining, url };
+  return { play, stop, pauseToggle, preload, playing, paused, remaining, url };
 }

@@ -1,19 +1,22 @@
 import * as React from "react"
 
 const MOBILE_BREAKPOINT = 768
+const QUERY = `(max-width: ${MOBILE_BREAKPOINT - 1}px)`
 
+// media-query subscription without a setState-in-effect: the snapshot is
+// read from the live media query list, so no cascading render
 export function useIsMobile() {
-  const [isMobile, setIsMobile] = React.useState<boolean | undefined>(undefined)
-
-  React.useEffect(() => {
-    const mql = window.matchMedia(`(max-width: ${MOBILE_BREAKPOINT - 1}px)`)
-    const onChange = () => {
-      setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
-    }
-    mql.addEventListener("change", onChange)
-    setIsMobile(window.innerWidth < MOBILE_BREAKPOINT)
-    return () => mql.removeEventListener("change", onChange)
+  const subscribe = React.useCallback((cb: () => void) => {
+    const mql = window.matchMedia(QUERY)
+    mql.addEventListener("change", cb)
+    return () => mql.removeEventListener("change", cb)
   }, [])
 
-  return !!isMobile
+  const isMobile = React.useSyncExternalStore(
+    subscribe,
+    () => window.matchMedia(QUERY).matches,
+    () => false
+  )
+
+  return isMobile
 }

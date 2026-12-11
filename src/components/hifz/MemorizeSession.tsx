@@ -25,6 +25,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useSettings } from "@/hooks/use-hifz-settings";
 import { useVerseAudio } from "@/hooks/use-verse-audio";
 import { BISMILLAH, audioUrl, type VerseData } from "@/lib/quran-client";
+import { fetchSurah, postProgress } from "@/lib/api";
 import type { View } from "@/app/page";
 
 type Phase = "listen" | "recall" | "test";
@@ -92,7 +93,7 @@ function AyahWords({
     <p className="ayah-text text-[1.7rem] sm:text-3xl text-right" dir="rtl" lang="ar">
       {words.map((w, i) => {
         const hidden = isWordHidden(i, words.length, mode) && !revealed.has(i);
-        const display = hidden ? (mode === "first" ? w.charAt(0) : w) : w;
+        const display = mode === "first" ? w.charAt(0) : w;
         return (
           <span
             key={i}
@@ -100,7 +101,7 @@ function AyahWords({
             onClick={hidden ? () => onReveal(i) : undefined}
             role={hidden ? "button" : undefined}
             tabIndex={hidden ? 0 : undefined}
-            aria-label={hidden ? "Hidden word — tap to reveal" : undefined}
+                aria-label={hidden ? `Hidden word ${i + 1} — tap to reveal` : undefined}
             onKeyDown={hidden ? (e) => e.key === "Enter" && onReveal(i) : undefined}
           >
             {display}
@@ -147,27 +148,34 @@ export default function MemorizeSession({
   const advanceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    fetch(`/api/surah/${surah}`)
-      .then((r) => r.json())
-      .then((d) => {
-        setAll((d.verses as VerseData[]).slice(from - 1, to));
-        setSurahName(d.surah?.tname ?? "");
-      })
-      .catch(() => {});
+    let alive = true;
+    fetchSurah(surah).then((d) => {
+      if (!alive) return;
+      setAll((d.verses as VerseData[]).slice(from - 1, to));
+      setSurahName(d.surah?.tname ?? "");
+    });
     return () => {
+      alive = false;
       if (advanceTimer.current) clearTimeout(advanceTimer.current);
     };
   }, [surah, from, to]);
 
   const verses = all ?? [];
 
+  // preload the next verse's recitation while the current one plays, so
+  // auto-advance in listen mode has no audio gap
+  useEffect(() => {
+    const next = verses[idx + 1];
+    if (next) audio.preload(audioUrl(settings.reciter, surah, next.n));
+  }, [idx, verses, settings.reciter, surah, audio]);
+
   // reset per-verse state when verse changes
   useEffect(() => {
     setRevealed(new Set());
   }, [idx, phase]);
 
-  const listenVerse = useCallback(
-    (i: number, auto: boolean) => {
+  const listenVerse = useCallback<(i: number, auto: boolean) => void>(
+    function play(i, auto) {
       const v = verses[i];
       if (!v) return;
       audio.play({
@@ -179,7 +187,7 @@ export default function MemorizeSession({
               if (i < verses.length - 1) {
                 advanceTimer.current = setTimeout(() => {
                   setIdx(i + 1);
-                  listenVerse(i + 1, true);
+                  play(i + 1, true);
                 }, 900);
               }
             }
@@ -258,11 +266,7 @@ export default function MemorizeSession({
     setSaving(true);
     try {
       for (const v of verses) {
-        await fetch("/api/progress", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ surah, verse: v.n, action: "markMemorized" }),
-        });
+        await postProgress(surah, v.n, "markMemorized");
       }
       window.localStorage.setItem("hifz:lastSurah", String(surah));
       toast({
@@ -384,9 +388,9 @@ export default function MemorizeSession({
               <div className="text-sm">
                 <p className="font-semibold">
                   {audio.playing
-                    ? audio.repeats >= 9999
+                    ? audio.remaining >= 9999
                       ? "Looping…"
-                      : `${audio.repeats} repeat${audio.repeats === 1 ? "" : "s"} left`
+                      : `${audio.remaining} repeat${audio.remaining === 1 ? "" : "s"} left`
                     : `Play × ${settings.repeats >= 99 ? "∞" : settings.repeats} · ${settings.delay}s pause`}
                 </p>
                 <p className="text-xs text-muted-foreground">
@@ -459,7 +463,7 @@ export default function MemorizeSession({
             </div>
             <p className="text-sm text-foreground/75 leading-relaxed">{v.tr}</p>
             <p className="text-xs text-muted-foreground">
-              Tap a hidden word to peek. Recite from memory before revealing.
+              Blurred words stay in place — recall each one from its position, tap to check yourself.
             </p>
 
             <div className="flex items-center justify-between gap-2">

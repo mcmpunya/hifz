@@ -1,7 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { BookOpen, Home, LineChart, Menu, MoonStar, Settings2, Zap } from "lucide-react";
+import { useCallback, useState, useSyncExternalStore } from "react";
+import { BookOpen, Home, LineChart, Menu, MoonStar, Settings2, Sun, Zap } from "lucide-react";
+import { useTheme } from "next-themes";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -24,6 +26,8 @@ import { Switch } from "@/components/ui/switch";
 import { Separator } from "@/components/ui/separator";
 import { RECITERS } from "@/lib/quran-client";
 import { useSettings } from "@/hooks/use-hifz-settings";
+import { useSessionUser } from "@/hooks/use-session-user";
+import { fetchStats, tzOffsetMinutes } from "@/lib/api";
 
 import Dashboard from "@/components/hifz/Dashboard";
 import BrowseView from "@/components/hifz/BrowseView";
@@ -31,6 +35,7 @@ import SurahView from "@/components/hifz/SurahView";
 import MemorizeSession from "@/components/hifz/MemorizeSession";
 import ReviewSession from "@/components/hifz/ReviewSession";
 import ProgressView from "@/components/hifz/ProgressView";
+import AccountControl, { LoginDialog } from "@/components/hifz/AccountControl";
 
 export type View =
   | { name: "home" }
@@ -51,19 +56,29 @@ export default function Page() {
   const [view, setView] = useState<View>({ name: "home" });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [dueCount, setDueCount] = useState(0);
+  const [loginOpen, setLoginOpen] = useState(false);
   const { settings, update } = useSettings();
+  const { theme, setTheme } = useTheme();
+  const { user: sessionUser, isLoading: sessionLoading } = useSessionUser();
+  // signed-out visitors see the app shell with a sign-in prompt: all data
+  // queries would 401 anyway, and an empty dashboard reads as lost progress
+  const signedIn = sessionUser !== null;
+  // subscription-based mounted flag (no setState in effect body)
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
 
-  const refreshDue = useCallback(() => {
-    fetch("/api/stats")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((s) => setDueCount(s?.dueNow ?? 0))
-      .catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    refreshDue();
-  }, [refreshDue, view]);
+  // due badge reads the same cached stats query as the dashboard: one fetch,
+  // no per-navigation refetch
+  const { data: stats } = useQuery({
+    queryKey: ["stats", tzOffsetMinutes()],
+    queryFn: fetchStats,
+    staleTime: 30_000,
+    enabled: signedIn,
+  });
+  const dueCount = stats?.dueNow ?? 0;
 
   const go = useCallback((v: View) => {
     setView(v);
@@ -112,6 +127,24 @@ export default function Page() {
           </nav>
 
           <div className="ml-auto flex items-center gap-1.5">
+            <AccountControl />
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+            >
+              {/* render after mount so the icon matches the resolved theme */}
+              {mounted ? (
+                theme === "dark" ? (
+                  <Sun className="size-4.5" aria-hidden />
+                ) : (
+                  <MoonStar className="size-4.5" aria-hidden />
+                )
+              ) : (
+                <MoonStar className="size-4.5 opacity-0" aria-hidden />
+              )}
+            </Button>
             <Button variant="ghost" size="icon" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
               <Settings2 className="size-4.5" aria-hidden />
             </Button>
@@ -153,21 +186,47 @@ export default function Page() {
 
       {/* ---------- Main ---------- */}
       <main className="flex-1">
-        {view.name === "home" && <Dashboard go={go} />}
-        {view.name === "browse" && <BrowseView go={go} />}
-        {view.name === "surah" && <SurahView key={view.surah} surah={view.surah} go={go} />}
-        {view.name === "memorize" && (
-          <MemorizeSession
-            key={`${view.surah}-${view.from}-${view.to}`}
-            surah={view.surah}
-            from={view.from}
-            to={view.to}
-            go={go}
-          />
+        {sessionLoading && (
+          <div className="mx-auto max-w-6xl px-4 py-16 text-center text-sm text-muted-foreground">
+            Loading…
+          </div>
         )}
-        {view.name === "review" && <ReviewSession go={go} />}
-        {view.name === "progress" && <ProgressView />}
+        {!sessionLoading && !signedIn && (
+          <div className="mx-auto max-w-md px-4 py-20 text-center space-y-4">
+            <span className="medallion size-14 bg-primary text-primary-foreground mx-auto">
+              <MoonStar className="size-6" aria-hidden />
+            </span>
+            <h2 className="text-2xl font-bold tracking-tight">Sign in to start your hifz journey</h2>
+            <p className="text-sm text-muted-foreground">
+              Your memorization progress, spaced reviews and streaks are saved to your account
+              and follow you across devices.
+            </p>
+            <Button className="bg-amber-400 text-amber-950 hover:bg-amber-300 font-semibold" onClick={() => setLoginOpen(true)}>
+              Sign in
+            </Button>
+          </div>
+        )}
+        {!sessionLoading && signedIn && (
+          <>
+            {view.name === "home" && <Dashboard go={go} />}
+            {view.name === "browse" && <BrowseView go={go} />}
+            {view.name === "surah" && <SurahView key={view.surah} surah={view.surah} go={go} />}
+            {view.name === "memorize" && (
+              <MemorizeSession
+                key={`${view.surah}-${view.from}-${view.to}`}
+                surah={view.surah}
+                from={view.from}
+                to={view.to}
+                go={go}
+              />
+            )}
+            {view.name === "review" && <ReviewSession go={go} />}
+            {view.name === "progress" && <ProgressView />}
+          </>
+        )}
       </main>
+
+      <LoginDialog open={loginOpen} onOpenChange={setLoginOpen} />
 
       {/* ---------- Footer ---------- */}
       <footer className="mt-auto border-t bg-card">
